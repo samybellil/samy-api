@@ -1,29 +1,32 @@
-# API de présence scolaire
+# School Attendance API
 
-API REST en Python standard, avec SQLite.
+API REST Python avec FastAPI et SQLite.
 
-## Démarrer
+## Installation et démarrage
 
-Dans PowerShell, depuis le dossier du projet :
+Depuis la racine du dépôt :
 
 ```powershell
-python app.py
+python -m venv .venv
+.\.venv\Scripts\Activate.ps1
+pip install -r requirements.txt
+uvicorn school_api.main:app --reload
 ```
 
-Le serveur démarre sur `http://127.0.0.1:8000`. Swagger est disponible sur `http://127.0.0.1:8000/docs` et le contrat OpenAPI sur `http://127.0.0.1:8000/openapi.json`. Swagger charge son interface depuis Internet.
+Ouvrir ensuite **http://127.0.0.1:8000/docs** pour utiliser Swagger. FastAPI génère cette documentation et le contrat OpenAPI automatiquement.
 
-La base `school.db` est créée automatiquement dans le dossier courant.
+La base `school.db` est créée automatiquement dans le dossier courant. `SCHOOL_DB_PATH` permet de choisir un autre fichier. Pour modifier l'adresse ou le port, passer `--host` et `--port` à Uvicorn, par exemple `uvicorn school_api.main:app --reload --host 127.0.0.1 --port 8001`.
 
 ## Routes
 
-| Méthode | Route | Fonction |
+| Méthode | Route | Description |
 | --- | --- | --- |
-| `POST` | `/school` | Créer une école avec `{"name":"Nom"}` |
-| `GET` | `/school/{id}` | Lire une école |
-| `POST` | `/school/{id}/student` | Ajouter un étudiant avec son horaire sur 7 jours |
-| `GET` | `/school/{id}/in` | Lister les étudiants présents maintenant |
-| `GET` | `/school/{id}/out` | Lister les étudiants absents maintenant |
+| `POST` | `/school` | Créer une école avec son nom |
+| `GET` | `/school/{school_id}` | Consulter une école |
+| `POST` | `/school/{school_id}/student` | Ajouter un étudiant et son horaire sur 7 jours |
+| `GET` | `/school/{school_id}/in` | Lister les étudiants présents maintenant |
+| `GET` | `/school/{school_id}/out` | Lister les étudiants absents maintenant |
 
-Pour créer un étudiant, envoyer `name`, `first_name` et `schedule`. L'horaire est une liste de sept objets `{ "day": "monday", "arrival": "08:30", "departure": "16:30" }`. Les noms de jours français sont aussi acceptés. Les heures sont au format `HH:MM`.
+Le corps de création d'un étudiant contient `name`, `first_name` et `schedule`. `schedule` contient une entrée par jour, avec `arrival` et `departure` au format `HH:MM`. Les jours anglais et français sont acceptés.
 
-Les erreurs sont renvoyées en JSON avec un code HTTP adapté (`400` pour une entrée invalide, `404` pour une route ou une école inconnue).
+Un étudiant est présent lorsque `arrival <= heure courante < departure`. Le serveur utilise son heure locale. Les erreurs de saisie renvoient `422`; une école inconnue renvoie `404`.

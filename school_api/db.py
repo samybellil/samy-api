@@ -1,27 +1,28 @@
-"""SQLite persistence for schools, students and weekly schedules."""
+"""SQLite repository: all SQL and row-to-dict conversion live here."""
 
 import json
-import os
 import sqlite3
-from pathlib import Path
-
-
-DEFAULT_DB = Path(os.environ.get("SCHOOL_DB_PATH", "school.db"))
+from contextlib import contextmanager
 
 
 class Repository:
-    def __init__(self, path=DEFAULT_DB):
+    def __init__(self, path):
         self.path = str(path)
         self.initialize()
 
-    def connect(self):
+    @contextmanager
+    def connection(self):
         connection = sqlite3.connect(self.path)
         connection.row_factory = sqlite3.Row
         connection.execute("PRAGMA foreign_keys = ON")
-        return connection
+        try:
+            with connection:
+                yield connection
+        finally:
+            connection.close()
 
     def initialize(self):
-        with self.connect() as connection:
+        with self.connection() as connection:
             connection.executescript(
                 """
                 CREATE TABLE IF NOT EXISTS schools (
@@ -40,34 +41,48 @@ class Repository:
             )
 
     def create_school(self, name):
-        with self.connect() as connection:
+        with self.connection() as connection:
             cursor = connection.execute("INSERT INTO schools(name) VALUES (?)", (name,))
             return {"id": cursor.lastrowid, "name": name}
 
     def school_exists(self, school_id):
-        with self.connect() as connection:
-            return connection.execute("SELECT 1 FROM schools WHERE id = ?", (school_id,)).fetchone() is not None
+        with self.connection() as connection:
+            row = connection.execute("SELECT 1 FROM schools WHERE id = ?", (school_id,)).fetchone()
+        return row is not None
 
     def get_school(self, school_id):
-        with self.connect() as connection:
+        with self.connection() as connection:
             row = connection.execute("SELECT id, name FROM schools WHERE id = ?", (school_id,)).fetchone()
         return dict(row) if row else None
 
     def create_student(self, school_id, name, first_name, schedule):
-        with self.connect() as connection:
+        schedule_json = json.dumps(schedule, ensure_ascii=False)
+        with self.connection() as connection:
             cursor = connection.execute(
                 "INSERT INTO students(school_id, name, first_name, schedule) VALUES (?, ?, ?, ?)",
-                (school_id, name, first_name, json.dumps(schedule)),
+                (school_id, name, first_name, schedule_json),
             )
-            return {"id": cursor.lastrowid, "school_id": school_id, "name": name, "first_name": first_name, "schedule": schedule}
+            student_id = cursor.lastrowid
+        return {
+            "id": student_id,
+            "school_id": school_id,
+            "name": name,
+            "first_name": first_name,
+            "schedule": schedule,
+        }
 
     def students_for_school(self, school_id):
-        with self.connect() as connection:
+        with self.connection() as connection:
             rows = connection.execute(
                 "SELECT id, name, first_name, schedule FROM students WHERE school_id = ? ORDER BY id",
                 (school_id,),
             ).fetchall()
         return [
-            {"id": row["id"], "name": row["name"], "first_name": row["first_name"], "schedule": json.loads(row["schedule"])}
+            {
+                "id": row["id"],
+                "name": row["name"],
+                "first_name": row["first_name"],
+                "schedule": json.loads(row["schedule"]),
+            }
             for row in rows
         ]

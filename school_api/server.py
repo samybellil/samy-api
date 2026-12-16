@@ -1,100 +1,83 @@
-"""HTTP layer for the school REST API."""
+"""HTTP adapter: routes requests and serializes responses."""
 
 import json
 import re
-from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 from urllib.parse import urlsplit
 
+from .config import Settings
 from .db import Repository
-from .validation import DAYS, ValidationError, parse_student, required_text
+from .service import NotFoundError, SchoolService
+from .validation import ValidationError
+
+DOCS_DIR = Path(__file__).resolve().parent.parent / "docs"
+SCHOOL_ROUTE = re.compile(r"/school/(\d+)(?:/(student|in|out))?$")
 
 
-class SchoolRequestHandler(BaseHTTPRequestHandler):
-    repository = Repository()
+class ApiHandler(BaseHTTPRequestHandler):
+    """Keep HTTP concerns here; business rules live in SchoolService."""
+
+    @property
+    def service(self):
+        return self.server.service
+
+    def do_GET(self):
+        path = urlsplit(self.path).path.rstrip("/") or "/"
+        if path == "/docs":
+            return self.send_file(DOCS_DIR / "index.html", "text/html; charset=utf-8")
+        if path == "/openapi.json":
+            return self.send_file(DOCS_DIR / "openapi.json", "application/json; charset=utf-8")
+
+        match = SCHOOL_ROUTE.fullmatch(path)
+        if not match:
+            return self.send_error_json(404, "Route not found")
+        school_id = int(match.group(1))
+        action = match.group(2)
+        try:
+            if action is None:
+                result = self.service.get_school(school_id)
+            elif action in ("in", "out"):
+                result = self.service.attendance(school_id, action)
+            else:
+                return self.send_error_json(404, "Route not found")
+        except NotFoundError as exc:
+            return self.send_error_json(404, str(exc))
+        self.send_json(200, result)
 
     def do_POST(self):
         path = urlsplit(self.path).path.rstrip("/") or "/"
         if path == "/school":
-            self.create_school()
-            return
-        match = re.fullmatch(r"/school/(\d+)/student", path)
-        if match:
-            self.create_student(int(match.group(1)))
-            return
+            try:
+                school = self.service.create_school(self.read_json())
+            except ValidationError as exc:
+                return self.send_error_json(400, str(exc))
+            return self.send_json(201, school, {"Location": f"/school/{school['id']}"})
+
+        match = SCHOOL_ROUTE.fullmatch(path)
+        if match and match.group(2) == "student":
+            try:
+                student = self.service.create_student(int(match.group(1)), self.read_json())
+            except ValidationError as exc:
+                return self.send_error_json(400, str(exc))
+            except NotFoundError as exc:
+                return self.send_error_json(404, str(exc))
+            return self.send_json(201, student)
         self.send_error_json(404, "Route not found")
-
-    def do_GET(self):
-        path = urlsplit(self.path).path.rstrip("/")
-        school_match = re.fullmatch(r"/school/(\d+)", path)
-        if school_match:
-            school = self.repository.get_school(int(school_match.group(1)))
-            if school is None:
-                self.send_error_json(404, "School not found")
-            else:
-                self.send_json(200, school)
-            return
-        match = re.fullmatch(r"/school/(\d+)/(in|out)", path)
-        if not match:
-            self.send_error_json(404, "Route not found")
-            return
-        school_id, status = int(match.group(1)), match.group(2)
-        if not self.repository.school_exists(school_id):
-            self.send_error_json(404, "School not found")
-            return
-        now = datetime.now().astimezone()
-        today = DAYS[now.weekday()]
-        current_time = now.strftime("%H:%M")
-        present, absent = [], []
-        for student in self.repository.students_for_school(school_id):
-            hours = student["schedule"][today]
-            is_present = hours["arrival"] <= current_time < hours["departure"]
-            (present if is_present else absent).append(student)
-        students = present if status == "in" else absent
-        self.send_json(200, {"school_id": school_id, "count": len(students), "students": students, "as_of": now.isoformat(timespec="seconds")})
-
-    def create_school(self):
-        payload = self.read_json()
-        if payload is None:
-            return
-        try:
-            name = required_text(payload.get("name") if isinstance(payload, dict) else None, "name")
-        except ValidationError as exc:
-            self.send_error_json(400, str(exc))
-            return
-        school = self.repository.create_school(name)
-        self.send_json(201, school, {"Location": f"/school/{school['id']}"})
-
-    def create_student(self, school_id):
-        if not self.repository.school_exists(school_id):
-            self.send_error_json(404, "School not found")
-            return
-        payload = self.read_json()
-        if payload is None:
-            return
-        try:
-            name, first_name, schedule = parse_student(payload)
-        except ValidationError as exc:
-            self.send_error_json(400, str(exc))
-            return
-        student = self.repository.create_student(school_id, name, first_name, schedule)
-        self.send_json(201, student)
 
     def read_json(self):
         try:
             length = int(self.headers.get("Content-Length", "0"))
-            if length <= 0 or length > 1_000_000:
+            if not 0 < length <= 1_000_000:
                 raise ValidationError("Content-Length must be between 1 and 1000000 bytes")
             payload = json.loads(self.rfile.read(length).decode("utf-8"))
-            if payload is None:
-                raise ValidationError("The request body must be a JSON object")
-            return payload
-        except ValidationError as exc:
-            self.send_error_json(400, str(exc))
-            return None
-        except (ValueError, UnicodeDecodeError, json.JSONDecodeError) as exc:
-            self.send_error_json(400, "Request body must contain valid JSON")
-            return None
+        except ValidationError:
+            raise
+        except (ValueError, UnicodeDecodeError) as exc:
+            raise ValidationError("Request body must contain valid JSON") from exc
+        if not isinstance(payload, dict):
+            raise ValidationError("The request body must be a JSON object")
+        return payload
 
     def send_json(self, status, payload, headers=None):
         body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
@@ -106,6 +89,17 @@ class SchoolRequestHandler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def send_file(self, path, content_type):
+        try:
+            body = path.read_bytes()
+        except OSError:
+            return self.send_error_json(500, "Documentation files are unavailable")
+        self.send_response(200)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
     def send_error_json(self, status, message):
         self.send_json(status, {"error": message})
 
@@ -113,13 +107,20 @@ class SchoolRequestHandler(BaseHTTPRequestHandler):
         print(f"[{self.log_date_time_string()}] {self.address_string()} {fmt % args}")
 
 
-def main():
-    import os
+def create_server(settings=None):
+    """Assemble the service, database repository and HTTP listener."""
+    settings = settings or Settings.from_env()
+    service = SchoolService(Repository(settings.database_path))
+    server = ThreadingHTTPServer((settings.host, settings.port), ApiHandler)
+    server.service = service
+    return server
 
-    host = os.environ.get("SCHOOL_API_HOST", "127.0.0.1")
-    port = int(os.environ.get("SCHOOL_API_PORT", "8000"))
-    server = ThreadingHTTPServer((host, port), SchoolRequestHandler)
+
+def main():
+    server = create_server()
+    host, port = server.server_address[:2]
     print(f"School API listening on http://{host}:{port}")
+    print(f"Swagger UI: http://{host}:{port}/docs")
     try:
         server.serve_forever()
     except KeyboardInterrupt:

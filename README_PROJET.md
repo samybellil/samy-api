@@ -16,10 +16,15 @@ projet/
 ├── README_PROJET.md          # Présent guide détaillé
 ├── START_TIME.txt            # Heure de démarrage inscrite pour le commit initial
 ├── .gitignore                # Fichiers locaux à ne pas versionner
+├── docs/
+│   ├── index.html            # Page Swagger UI
+│   └── openapi.json          # Contrat OpenAPI de l'API
 └── school_api/
     ├── __init__.py           # Déclare le paquet Python school_api
     ├── __main__.py           # Point d'entrée de `python -m school_api`
-    ├── server.py             # Routes HTTP, réponses JSON et démarrage du serveur
+    ├── config.py             # Configuration lue depuis l'environnement
+    ├── server.py             # Routes HTTP et réponses JSON
+    ├── service.py            # Cas d'usage et calcul des présences
     ├── validation.py         # Validation des noms, jours et heures
     └── db.py                 # Schéma SQLite et opérations de persistance
 ```
@@ -34,15 +39,23 @@ Appelle la fonction `main` du serveur. Ce fichier est nécessaire pour que la co
 
 ### `school_api/server.py`
 
-C'est la couche HTTP de l'application.
+Cette couche ne fait que relier HTTP au service applicatif.
 
-- `SchoolRequestHandler` traite les requêtes. `do_POST` reconnaît les deux routes de création. `do_GET` traite la consultation d'une école et les routes de présence.
-- `create_school` lit le JSON, valide le nom, demande l'insertion au dépôt de données et renvoie `201 Created` avec l'identifiant et un en-tête `Location`.
-- `create_student` vérifie d'abord que l'école existe, valide les champs et l'horaire, puis renvoie l'étudiant créé avec `201 Created`.
-- Pour `/in` et `/out`, le serveur prend `datetime.now().astimezone()`, choisit le jour courant, puis classe chaque étudiant selon son horaire. L'heure d'arrivée est incluse; l'heure de départ est exclue.
-- `read_json` lit le corps HTTP en UTF-8 et refuse les corps vides, trop grands ou mal formés.
-- `send_json` centralise l'encodage JSON et les en-têtes HTTP. `send_error_json` garde le même format JSON pour les erreurs.
-- `main` lit les variables de configuration et démarre `ThreadingHTTPServer`. Le serveur traite plusieurs connexions avec des threads. `Ctrl+C` l'arrête proprement.
+- `ApiHandler` reconnaît les routes et transforme les entrées/sorties JSON.
+- `read_json`, `send_json` et `send_error_json` gèrent le protocole et le format des réponses.
+- `/docs` sert la page Swagger UI et `/openapi.json` sert le contrat OpenAPI.
+- `create_server` assemble configuration, service et dépôt. L'import du module ne démarre donc pas le serveur ni n'ouvre la base.
+- `main` démarre `ThreadingHTTPServer`; `Ctrl+C` l'arrête proprement.
+
+### `school_api/service.py`
+
+Contient les cas d'usage de l'application : créer ou consulter une école, créer un étudiant et calculer la liste des présents ou absents. La règle métier du créneau est ici : arrivée incluse, départ exclu. `NotFoundError` signale une école absente sans dépendre d'un code HTTP.
+
+Le service accepte aussi un instant donné en paramètre pour le calcul de présence; en fonctionnement normal, il prend l'heure locale du serveur. Cela garde la règle métier indépendante du transport HTTP.
+
+### `school_api/config.py`
+
+`Settings.from_env` rassemble l'adresse, le port et l'emplacement de la base. Ces valeurs sont lues au démarrage au lieu d'être figées à l'import du code.
 
 ### `school_api/validation.py`
 
@@ -58,13 +71,19 @@ Cette couche vérifie les données reçues avant leur enregistrement.
 
 Cette couche conserve les données après l'arrêt du serveur.
 
-- `Repository` ouvre le fichier SQLite et crée les tables si elles n'existent pas.
+- `Repository` ouvre le fichier SQLite et crée les tables si elles n'existent pas. Chaque connexion est fermée après la requête.
 - La table `schools` conserve l'identifiant et le nom de chaque école.
 - La table `students` conserve l'identifiant, l'école associée, le nom, le prénom et l'horaire JSON. La clé étrangère empêche d'associer un étudiant à une école inexistante.
 - `create_school`, `create_student`, `get_school`, `school_exists` et `students_for_school` effectuent les opérations utilisées par les routes HTTP.
 - Les requêtes SQL utilisent des paramètres (`?`) pour transmettre les valeurs séparément de la requête.
 
-La structure relationnelle stocke l'horaire comme JSON dans la colonne `schedule`. Chaque connexion active les clés étrangères SQLite.
+La structure relationnelle stocke l'horaire comme JSON dans la colonne `schedule`. Chaque connexion active les clés étrangères SQLite. Le dépôt ne connaît ni les routes HTTP ni les réponses REST.
+
+### `docs/`
+
+`openapi.json` décrit les routes, les paramètres, les corps JSON et les réponses dans le format OpenAPI 3.0. Swagger UI lit ce contrat pour générer la documentation interactive. `index.html` charge l'interface Swagger depuis un CDN et lui indique l'URL `/openapi.json`.
+
+La séparation en couches reste volontairement légère : un adaptateur HTTP, un service pour les règles métier et un dépôt pour le stockage. Il n'y a pas de conteneur d'injection ni de framework ajouté pour cette petite API.
 
 ### `.gitignore` et `START_TIME.txt`
 
@@ -88,6 +107,7 @@ Un message confirme l'adresse d'écoute :
 
 ```text
 School API listening on http://127.0.0.1:8000
+Swagger UI: http://127.0.0.1:8000/docs
 ```
 
 Laisser cette fenêtre ouverte pendant les requêtes. Pour arrêter le serveur, faire `Ctrl+C`. Le fichier `school.db` est créé dans le répertoire courant au premier démarrage et les données restent disponibles aux démarrages suivants.
@@ -171,7 +191,13 @@ Invoke-RestMethod -Method Get -Uri "http://127.0.0.1:8000/school/$schoolId/out"
 
 Les deux routes renvoient `school_id`, `count`, `students` et `as_of`. `count` donne la taille de la liste. `as_of` indique l'instant local pris comme référence. Un étudiant est présent lorsque `arrivée <= heure courante < départ`; il est absent avant l'arrivée et à partir de son heure de départ.
 
-## 5. Routes et codes de réponse
+## 5. Swagger et OpenAPI
+
+Après le démarrage du serveur, ouvrir [http://127.0.0.1:8000/docs](http://127.0.0.1:8000/docs). Déplier une route, choisir **Try it out**, saisir les valeurs et utiliser **Execute** pour envoyer la requête. Le contrat brut est disponible sur [http://127.0.0.1:8000/openapi.json](http://127.0.0.1:8000/openapi.json).
+
+La spécification est locale; l'interface Swagger UI est chargée depuis `unpkg.com`. Il faut donc que le navigateur puisse accéder à Internet pour afficher cette interface. Si l'accès au CDN est bloqué, le JSON OpenAPI reste consultable et peut être importé dans une installation Swagger locale.
+
+## 6. Routes et codes de réponse
 
 | Méthode | Route | Fonction | Réponse habituelle |
 | --- | --- | --- | --- |
@@ -183,18 +209,12 @@ Les deux routes renvoient `school_id`, `count`, `students` et `as_of`. `count` d
 
 Les erreurs de validation répondent `400 Bad Request`, les ressources ou routes inconnues `404 Not Found`. Le corps est par exemple `{"error":"'schedule' must contain exactly 7 day entries"}`.
 
-## 6. Flux d'une requête
+## 7. Flux d'une requête
 
 ```text
-Client HTTP
-   │ requête JSON ou consultation
-   ▼
-server.py : route, lecture de l'heure et réponse HTTP
-   ├── validation.py : validation des champs de création
-   └── db.py : lecture ou écriture SQLite
-                 │
-                 ▼
-              school.db
+Client HTTP → server.py → service.py → db.py → school.db
+                  │           └── validation.py
+                  └── docs/openapi.json pour la documentation
 ```
 
-La séparation garde les responsabilités distinctes : le serveur comprend HTTP, le module de validation comprend le format des données, et le dépôt gère le stockage.
+Chaque module a une responsabilité lisible : HTTP, règles métier, validation, configuration, stockage ou contrat d'API.

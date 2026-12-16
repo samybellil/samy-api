@@ -4,13 +4,15 @@ API JSON en Python standard, avec persistance SQLite. Elle ne nécessite aucune 
 
 ## Démarrer
 
-Depuis la racine du dépôt, avec Python 3.10 ou plus récent :
+Depuis la racine du dépôt, avec Python 3.8 ou plus récent :
 
 ```powershell
 python -m school_api
 ```
 
 Le serveur écoute sur `http://127.0.0.1:8000`. Les variables `SCHOOL_API_HOST` et `SCHOOL_API_PORT` permettent de changer l'adresse et le port. La base `school.db` est créée dans le répertoire courant. `SCHOOL_DB_PATH` permet de choisir un autre fichier.
+
+La documentation interactive Swagger est disponible sur `http://127.0.0.1:8000/docs`; le contrat OpenAPI est sur `http://127.0.0.1:8000/openapi.json`. Swagger UI est chargé depuis un CDN, donc son affichage nécessite un accès Internet dans le navigateur.
 
 Toutes les requêtes de création utilisent `Content-Type: application/json`. Les réponses sont en JSON UTF-8. Les erreurs utilisent la forme `{"error":"..."}`.
 

@@ -1,0 +1,6 @@
+__pycache__/
+*.py[cod]
+school.db
+school.db-shm
+school.db-wal
+.venv/
